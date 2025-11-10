@@ -18,10 +18,11 @@ sudo apt install jq -y
 curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
 
 RESOURCE_GROUP="$(jq -r '.resource_group' "$CONFIG_FILE")"
+LOCATION="$(jq -r '.location' "$CONFIG_FILE")"
 
 az login
 
-az group create --name $RESOURCE_GROUP --location germanywestcentral
+az group create --name $RESOURCE_GROUP --location $LOCATION
 
 NETWORK_ADDRESS_PREFIX="$(jq -r '.network.address_prefix' "$CONFIG_FILE")"
 
@@ -43,13 +44,20 @@ for GROUP in "${NETWORK_SECURITY_GROUPS[@]}"; do
         --name $GROUP_NAME
 
 
-    # Wait for NSG to be fully created
+    # Wait until NSG is fully created
     echo "Waiting for NSG $GROUP_NAME to be ready..."
-    sleep 5
+    for i in {1..12}; do
+        if az network nsg show --resource-group "$RESOURCE_GROUP" --name "$GROUP_NAME" &>/dev/null; then
+            echo "NSG $GROUP_NAME is ready."
+            break
+        fi
+        echo "Still waiting... ($i/12)"
+        sleep 5
+    done
 
-    # Verify NSG exists before creating rules
-    if ! az network nsg show --resource-group $RESOURCE_GROUP --name $GROUP_NAME &>/dev/null; then
-        echo "ERROR: NSG $GROUP_NAME was not created successfully"
+    # Final check
+    if ! az network nsg show --resource-group "$RESOURCE_GROUP" --name "$GROUP_NAME" &>/dev/null; then
+        echo "ERROR: NSG $GROUP_NAME was not created successfully after waiting."
         exit 1
     fi
 
@@ -75,7 +83,7 @@ for GROUP in "${NETWORK_SECURITY_GROUPS[@]}"; do
             --source-address-prefix "$RULE_SOURCE_ADDRESS_PREFIX" \
             --source-port-range "$RULE_SOURCE_PORT_RANGES" \
             --destination-address-prefix "$RULE_DESTINATION_ADDRESS_PREFIX" \
-            --destination-port-range "$RULE_DESTINATION_PORT_RANGES"
+            --destination-port-range "$RULE_DESTINATION_PORT_RANGES" 22
     done
 done
 
@@ -130,7 +138,7 @@ for VM in "${VIRTUAL_MACHINES[@]}"; do
         --private-ip-address "$VM_PRIVATE_IP_ADDRESS" \
         --public-ip-address "$VM_PUBLIC_IP_ADDRESS" \
         --image Ubuntu2404 \
-        --size Standard_DS2_v2 \
+        --size Standard_B1s \
         --generate-ssh-keys
 
         # --data-disk-sizes-gb 10 \
