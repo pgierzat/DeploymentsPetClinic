@@ -65,10 +65,9 @@ ensure_vnet() {
   return 1
 }
 
-# --- pre-reqs (lekko) ---
+# --- pre-reqs ---
 sudo apt-get update -y
 sudo apt-get install -y jq ca-certificates curl apt-transport-https lsb-release gnupg
-
 command -v az >/dev/null 2>&1 || curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
 
 [[ -f "$CONFIG_FILE" ]] || { echo "[!] Brak pliku konfig: $CONFIG_FILE" >&2; exit 2; }
@@ -129,7 +128,7 @@ for PUBLIC_IP in "${PUBLIC_IPS[@]}"; do
   retry 6 5 az network public-ip create --location "$LOCATION" --resource-group "$RESOURCE_GROUP" --name "$PUBLIC_IP_NAME" >/dev/null
 done
 
-# --- VM + deploy (rozmiar z configa) ---
+# --- VM + deploy ---
 mapfile -t VMS < <(jq -c '.virtual_machine[]' "$CONFIG_FILE")
 
 create_vm_or_fail_quota() {
@@ -138,7 +137,7 @@ create_vm_or_fail_quota() {
   local rc=$?
   set -e
   if (( rc != 0 )) && grep -qi 'QuotaExceeded' /tmp/az_vm_create_err.log; then
-    echo "[x] QuotaExceeded dla wybranego rozmiaru. Zmień rozmiary w configs/config1.json albo podnieś limit."
+    echo "[x] QuotaExceeded dla wybranego rozmiaru. Zmień rozmiary w configu albo podnieś limit."
     exit 1
   fi
   return $rc
@@ -179,7 +178,7 @@ for VM in "${VMS[@]}"; do
         BACK_TARGET="$(jq -r '.backend_address' <<<"$SERVICE")"
         BACK_PORT="$(jq -r '.backend_port' <<<"$SERVICE")"
 
-        # Ustal adres backendu w kolejności: literalny IP -> Public IP o tej nazwie -> prywatny IP VM o tej nazwie
+        # IP backendu: literalny IP -> Public IP o tej nazwie -> prywatny IP VM o tej nazwie
         BACK_IP=""
         if [[ "$BACK_TARGET" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
           BACK_IP="$BACK_TARGET"
@@ -191,18 +190,18 @@ for VM in "${VMS[@]}"; do
             BACK_IP="$(az vm list-ip-addresses --resource-group "$RESOURCE_GROUP" --name "$BACK_TARGET" --query "[0].virtualMachine.network.privateIpAddresses[0]" -o tsv)"
           fi
         fi
-
         if [[ -z "$BACK_IP" || "$BACK_IP" == "None" ]]; then
-          echo "[x] Nie mogę ustalić adresu backendu z 'backend_address=$BACK_TARGET'. Sprawdź, czy to IP, nazwa Public IP albo nazwa VM."
+          echo "[x] Nie mogę ustalić adresu backendu z 'backend_address=$BACK_TARGET'."
           exit 1
         fi
         echo "[i] FRONTEND będzie łączył się z backendem pod adresem: $BACK_IP:$BACK_PORT"
 
+        # Klucz: FAST_DEV=1 przed skryptem frontu
         retry 3 10 az vm run-command invoke \
           --resource-group "$RESOURCE_GROUP" \
           --name "$VM_NAME" \
           --command-id RunShellScript \
-          --scripts "@${SCRIPT_DIR}/frontend/petclinic_front.sh" \
+          --scripts "export FAST_DEV=1" "@${SCRIPT_DIR}/frontend/petclinic_front.sh" \
           --parameters "$BACK_IP" "$BACK_PORT" "$(jq -r '.port' <<<"$SERVICE")" >/dev/null
         ;;
       backend)

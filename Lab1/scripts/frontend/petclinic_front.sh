@@ -1,84 +1,107 @@
 #!/bin/bash
+# scripts/frontend/petclinic_front.sh
+# Usage: SERVER_IP SERVER_PORT FRONT_PORT
+# - FAST_DEV=1 (domyślnie) uruchamia Angular dev server (szybko)
+# - FAST_DEV=0 buduje prod i serwuje przez Nginx (stabilniej)
+
 set -euxo pipefail
 
-# Usage: SERVER_IP SERVER_PORT FRONT_PORT
 if [ "$#" -ne 3 ]; then
   echo "Usage: $0 SERVER_IP SERVER_PORT FRONT_PORT" >&2
   exit 1
 fi
 
+SERVER_IP="$1"
+SERVER_PORT="$2"
+FRONT_PORT="$3"
+FAST_DEV="${FAST_DEV:-1}"   # 1 = dev (szybko), 0 = prod+nginx
+
 MARKER="/var/local/petclinic_front.ok"
-SERVER_IP="$1"      # prywatny IP backendu (np. 10.0.2.10)
-SERVER_PORT="$2"    # port backendu (np. 8080)
-FRONT_PORT="$3"     # port frontu (np. 8080)
 
-# --- pakiety bazowe ---
-sudo apt-get update -y
-sudo apt-get install -y curl git npm nginx
-
-# Wyłącz (stare) serwowanie przez angular-http-server, jeśli istnieje
-sudo systemctl disable --now petclinic-front || true
-sudo rm -f /etc/systemd/system/petclinic-front.service || true
-
-# --- NVM + Node ---
 export HOME=/root
 export NVM_DIR="$HOME/.nvm"
-if [ ! -d "$NVM_DIR" ]; then
-  curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
-fi
-# shellcheck disable=SC1091
-. "$NVM_DIR/nvm.sh"
 
-# PIN_NODE (opcjonalnie) np. 18.x; domyślnie LTS
-set +u
-if [ -n "${PIN_NODE:-}" ]; then
-  nvm install "$PIN_NODE"
-  nvm use "$PIN_NODE"
-else
+ensure_base() {
+  sudo apt-get update -y
+  sudo apt-get install -y curl git npm
+  if ! command -v nginx >/dev/null 2>&1; then
+    sudo apt-get install -y nginx
+  fi
+
+  # NVM + Node LTS (pewne środowisko)
+  if [ ! -d "$NVM_DIR" ]; then
+    curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
+  fi
+  # shellcheck disable=SC1091
+  . "$NVM_DIR/nvm.sh"
   nvm install --lts
   nvm use --lts
-fi
-set -u
+}
 
-# --- Źródła frontu ---
-WORKDIR="$HOME/petclinic-front"
-mkdir -p "$WORKDIR"
-cd "$WORKDIR"
+fetch_front() {
+  local workdir="$HOME/petclinic-front"
+  mkdir -p "$workdir"
+  cd "$workdir"
+  if [ ! -d spring-petclinic-angular ]; then
+    git clone https://github.com/spring-petclinic/spring-petclinic-angular.git
+  fi
+  cd spring-petclinic-angular
 
-if [ ! -d spring-petclinic-angular ]; then
-  git clone https://github.com/spring-petclinic/spring-petclinic-angular.git
-fi
-cd spring-petclinic-angular
+  # Ustaw backend API URL w envach (spójność, nawet jeśli w DEV proxy nie używamy)
+  sed -i "s#http://localhost:9966/petclinic/api/#http://$SERVER_IP:$SERVER_PORT/petclinic/api/#g" \
+    src/environments/environment.ts src/environments/environment.prod.ts || true
+  sed -i "s/localhost/$SERVER_IP/g" src/environments/environment.ts src/environments/environment.prod.ts || true
+  sed -i "s/9966/$SERVER_PORT/g"    src/environments/environment.ts src/environments/environment.prod.ts || true
 
-# Podmiana endpointu backendu w artefakcie (nie będzie użyte przez przeglądarkę,
-# ale zostawiamy spójnie; ruch i tak proxujemy przez Nginx na tym samym hoście)
-sed -i "s#http://localhost:9966/petclinic/api/#http://$SERVER_IP:$SERVER_PORT/petclinic/api/#g" \
-  src/environments/environment.ts src/environments/environment.prod.ts || true
-sed -i "s/localhost/$SERVER_IP/g" src/environments/environment.ts src/environments/environment.prod.ts || true
-sed -i "s/9966/$SERVER_PORT/g"    src/environments/environment.ts src/environments/environment.prod.ts || true
+  # *** KLUCZ: zainstaluj zależności zanim odpalimy ng serve ***
+  npm set fund false; npm set audit false
+  npm ci --no-audit --no-fund --loglevel=error || npm install --no-audit --no-fund --legacy-peer-deps --loglevel=error
+  npx ng analytics off || true
+}
 
-# Instalacje NPM – szybciej/bez audytu
-npm set fund false; npm set audit false
-npm ci --no-audit --no-fund --loglevel=error || npm install --no-audit --no-fund --loglevel=error
-npx ng analytics off || true
+install_dev_unit() {
+  local workdir="$HOME/petclinic-front/spring-petclinic-angular"
+  sudo tee /etc/systemd/system/petclinic-front.service >/dev/null <<EOF
+[Unit]
+Description=Petclinic Angular (DEV)
+After=network-online.target
 
-# Build produkcyjny
-npm run -s build -- --configuration=production || npm run -s build -- --prod
+[Service]
+Type=simple
+User=root
+Environment=HOME=/root
+Environment=NVM_DIR=/root/.nvm
+WorkingDirectory=$workdir
+ExecStart=/bin/bash -lc '. \$NVM_DIR/nvm.sh && nvm use --lts >/dev/null && npm i -g @angular/cli@latest && ng serve --host 0.0.0.0 --port $FRONT_PORT --disable-host-check'
+Restart=always
+RestartSec=5
 
-# --- Konfiguracja Nginx: serwowanie statyków + reverse proxy /petclinic/api/ ---
-DIST_DIR="$WORKDIR/spring-petclinic-angular/dist/spring-petclinic-angular"
-SITE_FILE="/etc/nginx/sites-available/petclinic"
+[Install]
+WantedBy=multi-user.target
+EOF
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now petclinic-front
+  sudo systemctl status petclinic-front --no-pager || true
+}
 
-sudo tee "$SITE_FILE" >/dev/null <<NG
+install_prod_nginx() {
+  local workdir="$HOME/petclinic-front/spring-petclinic-angular"
+  cd "$workdir"
+
+  # Build prod (po npm ci już wykonanym)
+  npm run -s build -- --configuration=production || npm run -s build -- --prod
+
+  local dist_dir="$workdir/dist/spring-petclinic-angular"
+  sudo tee /etc/nginx/sites-available/petclinic >/dev/null <<NG
 server {
     listen $FRONT_PORT;
     server_name _;
 
-    # Statyczny frontend (Angular build)
-    root $DIST_DIR;
+    # Statyczny build Angular
+    root $dist_dir;
     index index.html;
 
-    # API: reverse proxy do backendu wewnątrz VNet
+    # Reverse proxy do backendu
     location /petclinic/api/ {
         proxy_pass http://$SERVER_IP:$SERVER_PORT/petclinic/api/;
         proxy_http_version 1.1;
@@ -95,16 +118,37 @@ server {
 }
 NG
 
-sudo ln -sf "$SITE_FILE" /etc/nginx/sites-enabled/petclinic
-# Upewnij się, że nie ma konfliktu defaultu na tym samym porcie
-sudo sed -i "s/listen 80 default_server;/# listen 80 default_server;/" /etc/nginx/sites-available/default || true
-sudo sed -i "s/listen \[::]:80 default_server;/# listen \[::]:80 default_server;/" /etc/nginx/sites-available/default || true
+  sudo ln -sf /etc/nginx/sites-available/petclinic /etc/nginx/sites-enabled/petclinic
+  # wyłącz default, jeśli nasłuchuje na tym samym porcie
+  sudo sed -i "s/listen 80 default_server;/# listen 80 default_server;/" /etc/nginx/sites-available/default || true
+  sudo sed -i "s/listen \[::]:80 default_server;/# listen \[::]:80 default_server;/" /etc/nginx/sites-available/default || true
 
-sudo nginx -t
-sudo systemctl enable --now nginx
-sudo systemctl restart nginx
+  sudo nginx -t
+  sudo systemctl enable --now nginx
+  sudo systemctl restart nginx
+}
 
-# --- marker idempotencji ---
+# -------------------- MAIN --------------------
+ensure_base
+
+if [ -f "$MARKER" ]; then
+  # idempotencja: tylko upewnij się, że serwisy chodzą
+  if [ "$FAST_DEV" = "1" ]; then
+    sudo systemctl enable --now petclinic-front || true
+  else
+    sudo systemctl enable --now nginx || true
+  fi
+  exit 0
+fi
+
+fetch_front
+
+if [ "$FAST_DEV" = "1" ]; then
+  install_dev_unit
+else
+  install_prod_nginx
+fi
+
 sudo mkdir -p /var/local
 echo ok | sudo tee "$MARKER" >/dev/null
-echo DONE
+echo "DONE"
