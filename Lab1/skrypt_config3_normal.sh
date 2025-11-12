@@ -41,7 +41,7 @@ done
 
 # --- Run wus.sh on each VM ---
 
-## 1️⃣ Master
+## Master
 ./wus.sh \
   -c 3 \
   --mysql-master-host $MASTER_IP \
@@ -52,7 +52,7 @@ done
   --user azureuser \
   --key-path ~/.ssh/id_rsa
 
-## 2️⃣ Slave
+## Slave
 ./wus.sh \
   -c 3 \
   --mysql-master-host $MASTER_IP \
@@ -63,7 +63,7 @@ done
   --user azureuser \
   --key-path ~/.ssh/id_rsa
 
-## 3️⃣ Load Balancer
+## Load Balancer
 ./wus.sh \
   -c 3 \
   --mysql-master-host $MASTER_IP \
