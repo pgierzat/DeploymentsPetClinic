@@ -115,15 +115,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 
-if [ "$DEF_HOST" == "1" ] && [ $CONFIGURATION == "3" ] ; then
-    echo "Default host cannot be used for configration 3"
-    exit 1
-fi
+#if [ "$DEF_HOST" == "1" ] && [ $CONFIGURATION == "3" ] ; then
+#    echo "Default host cannot be used for configration 3"
+#    exit 1
+#fi
 
-if [[ $MYSQL_HOST == $MYSQL_SLAVE_HOST ]]; then
-    echo "MySQL master and slave hosts cannot be the same"
-    exit 1
-fi
+#if [[ $MYSQL_HOST == $MYSQL_SLAVE_HOST ]]; then
+#    echo "MySQL master and slave hosts cannot be the same"
+#    exit 1
+#fi
 
 function prepare() {
     cat <<EOF
@@ -319,6 +319,7 @@ EOF
 }
 
 function install_nginx() {
+    local public_host="8080"
     local backend_port="$1"
     shift
     local backend_hosts=("$@")
@@ -333,7 +334,7 @@ ${nginx_upstream}
 }
 
 server {
-    listen ${backend_port};
+    listen ${public_port};
 
     location / {
         proxy_pass http://myapp1;
@@ -497,46 +498,51 @@ elif [[ $CONFIGURATION == 2 ]]; then
     testFrontend "${FRONTEND_HOST}" "${FRONTEND_PORT}"
 
 elif [[ $CONFIGURATION == 3 ]]; then
-    echo "=== Configuration 3: Master-Slave replication setup ==="
+    echo "=== Configuration 3: Master-Slave replication + Load Balancer setup ==="
 
-    echo "[1/5] Setting up MySQL Master..."
+    echo "[1/7] Setting up MySQL Master..."
     $(ssh_cmd "$MYSQL_HOST") "$(prepare)"
-    $(ssh_cmd "$MYSQL_HOST") "$(install_mysql ${MYSQL_HOST} ${MYSQL_PORT} ${MYSQL_USENAME} ${MYSQL_PASSWORD})"
+    $(ssh_cmd "$MYSQL_HOST") "$(install_mysql ${MYSQL_HOST} ${MYSQL_MASTER_PORT} ${MYSQL_USENAME} ${MYSQL_PASSWORD})"
     $(ssh_cmd "$MYSQL_HOST") "$(setup_mysql_master ${MYSQL_SLAVE_HOST} ${MYSQL_SLAVE_USERNAME} ${MYSQL_SLAVE_PASSWORD})"
 
-    echo "[2/5] Getting master replication status..."
+    echo "[2/7] Getting master replication status..."
     masterLogFileAndPos=$(ssh -i "$KEY_PATH" -oUserKnownHostsFile=/dev/null -oStrictHostKeyChecking=no "$USER"@"$MYSQL_HOST" "sudo mysql -uroot -e 'SHOW MASTER STATUS;' | awk 'FNR == 2'")
     SOURCE_LOG_FILE=$(echo "$masterLogFileAndPos" | awk '{print $1}')
     SOURCE_LOG_POS=$(echo "$masterLogFileAndPos" | awk '{print $2}')
     echo "  Master log file: ${SOURCE_LOG_FILE}, position: ${SOURCE_LOG_POS}"
     $(ssh_cmd "$MYSQL_HOST") "sudo mysql -uroot -e 'UNLOCK TABLES;'"
 
-    echo "[3/5] Setting up MySQL Slave..."
+    echo "[3/7] Setting up MySQL Slave..."
     $(ssh_cmd "$MYSQL_SLAVE_HOST") "$(prepare)"
-    $(ssh_cmd "$MYSQL_SLAVE_HOST") "$(install_mysql ${MYSQL_HOST} ${MYSQL_PORT} ${MYSQL_USENAME} ${MYSQL_PASSWORD})"
-    $(ssh_cmd "$MYSQL_SLAVE_HOST") "$(setup_mysql_slave ${MYSQL_SLAVE_HOST} ${MYSQL_SLAVE_USERNAME} ${MYSQL_SLAVE_PASSWORD} ${SOURCE_LOG_FILE} ${SOURCE_LOG_POS})"
+    $(ssh_cmd "$MYSQL_SLAVE_HOST") "$(install_mysql ${MYSQL_SLAVE_HOST} ${MYSQL_SLAVE_PORT} ${MYSQL_USENAME} ${MYSQL_PASSWORD})"
+    $(ssh_cmd "$MYSQL_SLAVE_HOST") "$(setup_mysql_slave ${MYSQL_HOST} ${MYSQL_SLAVE_USERNAME} ${MYSQL_SLAVE_PASSWORD} ${SOURCE_LOG_FILE} ${SOURCE_LOG_POS})"
 
-    echo "[4/5] Populating database..."
+    echo "[4/7] Populating database on master..."
     $(ssh_cmd "$MYSQL_HOST") "$(populateDB)"
 
-    echo "[5/5] Setting up Backend with replication and Frontend..."
-    $(ssh_cmd "${BACKEND_HOSTS[0]}") "$(prepare)"
-    $(ssh_cmd "${BACKEND_HOSTS[0]}") "$(install_backend_replication ${BACKEND_PORT} ${MYSQL_HOST} ${MYSQL_PORT} ${MYSQL_USENAME} ${MYSQL_PASSWORD} ${MYSQL_SLAVE_HOST} ${MYSQL_SLAVE_PORT})"
+    echo "[5/7] Setting up Backend servers (replication-aware)..."
+    for BACKEND_HOST in "${BACKEND_HOSTS[@]}"; do
+        echo "  - Setting up backend on ${BACKEND_HOST}..."
+        $(ssh_cmd "$BACKEND_HOST") "$(prepare)"
+        $(ssh_cmd "$BACKEND_HOST") "$(install_backend_replication ${BACKEND_PORT} ${MYSQL_HOST} ${MYSQL_MASTER_PORT} ${MYSQL_USENAME} ${MYSQL_PASSWORD} ${MYSQL_SLAVE_HOST} ${MYSQL_SLAVE_PORT})"
+    done
 
+    echo "[6/7] Setting up Nginx load balancer..."
+    $(ssh_cmd "$NGINX_HOST") "$(prepare)"
+    $(ssh_cmd "$NGINX_HOST") "$(install_nginx ${BACKEND_PORT} ${BACKEND_HOSTS[@]})"
+
+    echo "[7/7] Setting up Frontend..."
     $(ssh_cmd "$FRONTEND_HOST") "$(prepare)"
-    $(ssh_cmd "$FRONTEND_HOST") "$(install_frontend ${FRONTEND_PORT} ${BACKEND_HOSTS[0]} ${BACKEND_PORT})"
+    $(ssh_cmd "$FRONTEND_HOST") "$(install_frontend ${FRONTEND_PORT} ${NGINX_HOST} ${BACKEND_PORT})"
 
     echo ""
     echo "=== Running tests ==="
     testMySql "${MYSQL_HOST}"
     testMySql "${MYSQL_SLAVE_HOST}"
-    testBackend "${BACKEND_HOSTS[0]}" "${BACKEND_PORT}"
+    for BACKEND_HOST in "${BACKEND_HOSTS[@]}"; do
+        testBackend "${BACKEND_HOST}" "${BACKEND_PORT}"
+    done
     testFrontend "${FRONTEND_HOST}" "${FRONTEND_PORT}"
-
-else
-    echo "Invalid configuration: $CONFIGURATION"
-    exit 1
 fi
-
 echo ""
 echo "=== Deployment completed ==="
