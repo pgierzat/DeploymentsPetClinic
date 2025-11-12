@@ -16,6 +16,7 @@ az vm open-port --resource-group petclinic-rg --name petclinic-vm --port 22 --pr
 az vm open-port --resource-group petclinic-rg --name petclinic-vm --port 80 --priority 1010
 az vm open-port --resource-group petclinic-rg --name petclinic-vm --port 9966 --priority 1020
 az vm open-port --resource-group petclinic-rg --name petclinic-vm --port 3306 --priority 1030
+az vm open-port --resource-group petclinic-rg --name petclinic-vm --port 8080 --priority 1035
 
 
 ./wus.sh \
