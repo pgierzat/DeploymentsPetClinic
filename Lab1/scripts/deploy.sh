@@ -163,8 +163,10 @@ for VM in "${VIRTUAL_MACHINES[@]}"; do
                     --resource-group $RESOURCE_GROUP \
                     --name $VM_NAME \
                     --command-id RunShellScript \
-                    --scripts "@./fronted/petclinic_front.sh" \
-                    --parameters "$SERVER_IP" "$SERVER_PORT" "$SERVICE_PORT"
+                    --scripts "@./frontend/petclinic_front.sh" \
+                    --parameters "$SERVER_IP" "$SERVER_PORT" "$SERVICE_PORT" \
+                    --output json > runlog_frontend_$(date +%Y%m%d_%H%M%S).json
+
             ;;
 
             nginx)
@@ -180,7 +182,7 @@ for VM in "${VIRTUAL_MACHINES[@]}"; do
                     --resource-group $RESOURCE_GROUP \
                     --name $VM_NAME \
                     --command-id RunShellScript \
-                    --scripts '@./nginx/nginx.sh' \
+                    --scripts '@./backend/nginx.sh' \
                     --parameters "$SERVICE_PORT"  "$READ_SERVER_ADDRESS" "$READ_SERVER_PORT"  "$WRITE_SERVER_ADDRESS" "$WRITE_SERVER_PORT"
             ;;
 
@@ -228,7 +230,7 @@ for VM in "${VIRTUAL_MACHINES[@]}"; do
                     --resource-group $RESOURCE_GROUP \
                     --name $VM_NAME \
                     --command-id RunShellScript \
-                    --scripts "@./mySql/sql.sh" \
+                    --scripts "@./db/sql.sh" \
                     --parameters "$SERVICE_PORT" "$DATABASE_USER" "$DATABASE_PASSWORD"
             ;;
 
@@ -244,7 +246,7 @@ for VM in "${VIRTUAL_MACHINES[@]}"; do
                     --resource-group $RESOURCE_GROUP \
                     --name $VM_NAME \
                     --command-id RunShellScript \
-                    --scripts "@./mySql/sql-slave.sh" \
+                    --scripts "@./db/sql-slave.sh" \
                     --parameters "$SERVICE_PORT" "$DATABASE_USER" "$DATABASE_PASSWORD" "$MASTER_DATABASE_ADDRESS" "$MASTER_DATABASE_PORT"
             ;;
 

@@ -1,52 +1,103 @@
 #!/bin/bash
+set -e
+set -u
+set -o pipefail
 
-set -x
+# Arguments passed from main-deploy.sh
+BACKEND_HOST=$1
+BACKEND_PORT=$2
+FRONTEND_PORT=$3
 
-if [ "$#" -ne 3 ]; then
-    echo "Usage: $0 SERVER_IP SERVER_PORT FRONT_PORT" >&2
-    exit 1
-fi
+ADMIN_USER=$(ls /home | head -n 1)
+WORK_DIR="/home/${ADMIN_USER}"
 
-SERVER_IP="$1"
-SERVER_PORT="$2"
-FRONT_PORT="$3"
+log_info() {
+    echo -e "\e[34m[FRONTEND-SCRIPT]\e[0m $1"
+}
 
-# Instalation
+log_info "Starting frontend configuration (Nginx + Angular)..."
+log_info "Parameters: BACKEND_HOST=${BACKEND_HOST}, BACKEND_PORT=${BACKEND_PORT}, FRONTEND_PORT=${FRONTEND_PORT}"
+
+# Install dependencies (Git, Nginx)
 sudo apt-get update
-sudo apt-get upgrade -y
-sudo apt autoremove -y
-sudo apt-get install curl -y
-sudo apt-get install npm -y
+sudo apt-get install -y git nginx curl
 
-export HOME=/root
+log_info "Git and Nginx installed successfully."
 
-# Install package manager
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.2/install.sh | bash
-export NVM_DIR="$HOME/.nvm"
-[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
-[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion
+# Install Node.js (LTS) and Angular CLI
+log_info "Installing Node.js and Angular CLI..."
+curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash -
+sudo apt-get install -y nodejs
+sudo npm install -g @angular/cli
 
-nvm install 12.11.1
+log_info "Node.js and Angular CLI installed successfully."
 
-# Clone project
-cd ~/
+# Clone and build Angular application
+cd /home/$ADMIN_USER
+if [ -d "spring-petclinic-angular" ]; then
+    rm -rf "spring-petclinic-angular" # Clean up old version
+fi
 git clone https://github.com/spring-petclinic/spring-petclinic-angular.git
-cd spring-petclinic-angular/
+cd spring-petclinic-angular
 
-# Update configuration
-sed -i "s/localhost/$SERVER_IP/g" src/environments/environment.ts src/environments/environment.prod.ts
-sed -i "s/9966/$SERVER_PORT/g" src/environments/environment.ts src/environments/environment.prod.ts
+log_info "Frontend repository cloned successfully."
 
-echo N | npm install -g @angular/cli@latest
-echo N | npm install
-echo N | ng analytics off
+# Fix: Change hardcoded API URL to relative path
+log_info "Modifying environment.prod.ts file..."
+CONFIG_FILE="src/environments/environment.prod.ts"
+# Change 'http://localhost:9966/petclinic/api/' to '/petclinic/api/'
+sed -i "s|'http://localhost:9966/petclinic/api/'|'/petclinic/api/'|g" $CONFIG_FILE
+log_info "API configuration file updated successfully."
 
-npm install angular-http-server
+log_info "Installing dependencies (npm install)..."
+npm install
 
-# Build project
-npm run build -- --prod
+log_info "Building application (ng build)..."
+ng build --configuration=production --base-href=/petclinic/
 
-# Start server
-npx angular-http-server --path ./dist -p $FRONT_PORT &
+log_info "Angular application built successfully."
 
-echo DONE
+# Copy built files to Nginx server
+sudo mkdir -p /var/www/petclinic
+sudo cp -r dist/* /var/www/petclinic/
+
+log_info "Files copied to /var/www/petclinic."
+
+# Configure Nginx (Serving files AND reverse proxy to backend)
+log_info "Configuring Nginx..."
+
+sudo tee /etc/nginx/sites-available/petclinic.conf > /dev/null <<EOF
+server {
+    listen ${FRONTEND_PORT};
+    server_name _;
+
+    # Fix for redirect loops
+    location /petclinic/ {
+        alias /var/www/petclinic/;
+        try_files \$uri \$uri/ /petclinic/index.html;
+    }
+
+    # Reverse Proxy for Backend API
+    location /petclinic/api/ {
+        proxy_pass http://${BACKEND_HOST}:${BACKEND_PORT}/petclinic/api/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+}
+EOF
+
+# Activate new configuration
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo ln -s /etc/nginx/sites-available/petclinic.conf /etc/nginx/sites-enabled/
+
+# Test Nginx configuration and restart
+sudo nginx -t
+sudo systemctl restart nginx
+
+log_info "Nginx configuration completed."
+log_info "Frontend is running on port: $FRONTEND_PORT"
+log_info "Backend proxy: ${BACKEND_HOST}:${BACKEND_PORT}"
+log_info "Frontend configuration completed successfully."
+
