@@ -1,11 +1,15 @@
 #!/bin/bash
-
 set -euxo pipefail
 
 if [ $# -lt 3 ]; then
-  echo 1>&2 "$0: not enough arguments"
-  echo "Usage: $0 DATABASE_PORT DATABASE_USER DATABASE_PASSWORD"
+  echo "Usage: $0 DATABASE_PORT DATABASE_USER DATABASE_PASSWORD" >&2
   exit 1
+fi
+
+MARKER="/var/local/petclinic_db.ok"
+if [ -f "$MARKER" ]; then
+  echo "[i] DB już skonfigurowana – pomijam."
+  exit 0
 fi
 
 DATABASE_PORT=$1
@@ -17,42 +21,31 @@ USER_DATABASE="https://raw.githubusercontent.com/bartlomiejkrawczyk/WUS-22Z/mast
 INIT_DATABASE="https://raw.githubusercontent.com/spring-petclinic/spring-petclinic-rest/master/src/main/resources/db/mysql/initDB.sql"
 POPULATE_DATABASE="https://raw.githubusercontent.com/spring-petclinic/spring-petclinic-rest/master/src/main/resources/db/mysql/populateDB.sql"
 
-cd ~/
-
-# Instalation
 sudo apt-get update
-sudo apt-get upgrade -y
-sudo apt-get autoremove -y
+sudo apt-get install -y mysql-server wget
 
-sudo apt-get install mysql-server -y
-sudo apt-get install wget -y
+cd /tmp
+wget -q "$USER_DATABASE" -O user.sql
+wget -q "$INIT_DATABASE" -O initDB.sql
+wget -q "$POPULATE_DATABASE" -O populateDB.sql
 
-# Download config files
-wget $USER_DATABASE
-wget $INIT_DATABASE
-wget $POPULATE_DATABASE
+{
+  echo "port = $DATABASE_PORT"
+  echo "server-id = 1"
+  echo "log_bin = /var/log/mysql/mysql-bin.log"
+} | sudo tee -a "$MY_SQL_CONFIG" >/dev/null
+sudo sed -i "s/127.0.0.1/0.0.0.0/g" "$MY_SQL_CONFIG"
 
-# Update configuration
-echo "port = $DATABASE_PORT" >> $MY_SQL_CONFIG
-echo "server-id = 1" >> $MY_SQL_CONFIG
-echo "log_bin = /var/log/mysql/mysql-bi.log" >> $MY_SQL_CONFIG
+sudo sed -i "s/DATABASE_USER/$DATABASE_USER/g" user.sql
+sudo sed -i "s/DATABASE_PASSWORD/$DATABASE_PASSWORD/g" user.sql
+sed -i "1s/^/USE petclinic;\n/" populateDB.sql
 
-sed -i "s/127.0.0.1/0.0.0.0/g" $MY_SQL_CONFIG
-sed -i "s/DATABASE_USER/$DATABASE_USER/g" ./user.sql
-sed -i "s/DATABASE_PASSWORD/$DATABASE_PASSWORD/g" ./user.sql
-sed -i "1s/^/USE petclinic;\n/" ./populateDB.sql
+cat user.sql       | sudo mysql -f
+cat initDB.sql     | sudo mysql -f
+cat populateDB.sql | sudo mysql -f
 
-cat $MY_SQL_CONFIG
+sudo systemctl restart mysql
 
-
-# Run sql
-cat ./user.sql | sudo mysql -f
-cat ./initDB.sql | sudo mysql -f
-cat ./populateDB.sql | sudo mysql -f
-
-# Restart service
-sudo service mysql restart
-
-sudo mysql -v -e "UNLOCK TABLES;"
-
+sudo mkdir -p /var/local
+echo ok | sudo tee "$MARKER" >/dev/null
 echo DONE

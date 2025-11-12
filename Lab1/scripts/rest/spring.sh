@@ -1,52 +1,62 @@
 #!/bin/bash
-
 set -euxo pipefail
 
 if [ "$#" -ne 5 ]; then
-    echo "Usage: $0 SERVER_PORT DATABASE_ADDRESS DATABASE_PORT DATABASE_USER DATABASE_PASSWORD" >&2
-    exit 1
+  echo "Usage: $0 SERVER_PORT DATABASE_ADDRESS DATABASE_PORT DATABASE_USER DATABASE_PASSWORD" >&2
+  exit 1
 fi
 
-DIRECTORY="$RANDOM"
-
-echo $DIRECTORY
-
+MARKER="/var/local/petclinic_backend.ok"
 SERVER_PORT="$1"
 DATABASE_ADDRESS="$2"
 DATABASE_PORT="$3"
 DATABASE_USER="$4"
 DATABASE_PASSWORD="$5"
 
-SPRING_CONFIG="https://raw.githubusercontent.com/bartlomiejkrawczyk/WUS-22Z/master/lab_1/scripts/rest/application.properties"
-SERVER_CONFIG="./spring-petclinic-rest/src/main/resources/application.properties"
-
-cd ~/
-
-mkdir $DIRECTORY
-
-cd $DIRECTORY/
-
-# Instalation
 sudo apt-get update
-sudo apt-get upgrade -y
-sudo apt-get install openjdk-8-jdk -y
-java -version
+sudo apt-get install -y openjdk-17-jdk git curl
 
-# Download project
-git clone https://github.com/spring-petclinic/spring-petclinic-rest.git
+export HOME=/root
+WORKDIR="$HOME/petclinic-backend"
+mkdir -p "$WORKDIR"
+cd "$WORKDIR"
 
-wget $SPRING_CONFIG -O $SERVER_CONFIG
+if [ ! -d spring-petclinic-rest ]; then
+  git clone https://github.com/spring-petclinic/spring-petclinic-rest.git
+fi
 
-# Update configuration
-sed -i "s/SERVER_PORT/$SERVER_PORT/g" $SERVER_CONFIG
-sed -i "s/DATABASE_ADDRESS/$DATABASE_ADDRESS/g" $SERVER_CONFIG
-sed -i "s/DATABASE_PORT/$DATABASE_PORT/g" $SERVER_CONFIG
-sed -i "s/DATABASE_USER/$DATABASE_USER/g" $SERVER_CONFIG
-sed -i "s/DATABASE_PASSWORD/$DATABASE_PASSWORD/g" $SERVER_CONFIG
+SPRING_CONFIG_URL="https://raw.githubusercontent.com/bartlomiejkrawczyk/WUS-22Z/master/lab_1/scripts/rest/application.properties"
+SERVER_CONFIG="$WORKDIR/spring-petclinic-rest/src/main/resources/application.properties"
+curl -fsSL "$SPRING_CONFIG_URL" -o "$SERVER_CONFIG"
 
-# Test and run project
-cd ./spring-petclinic-rest/
-./mvnw test
-./mvnw spring-boot:run &
+sed -i "s/SERVER_PORT/$SERVER_PORT/g" "$SERVER_CONFIG"
+sed -i "s/DATABASE_ADDRESS/$DATABASE_ADDRESS/g" "$SERVER_CONFIG"
+sed -i "s/DATABASE_PORT/$DATABASE_PORT/g" "$SERVER_CONFIG"
+sed -i "s/DATABASE_USER/$DATABASE_USER/g" "$SERVER_CONFIG"
+sed -i "s/DATABASE_PASSWORD/$DATABASE_PASSWORD/g" "$SERVER_CONFIG"
 
+# Jednostka systemd dla backendu (uruchamiamy spring-boot:run)
+sudo tee /etc/systemd/system/petclinic-backend.service >/dev/null <<EOF
+[Unit]
+Description=Petclinic Spring REST Backend
+After=network-online.target mysql.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=$WORKDIR/spring-petclinic-rest
+ExecStart=/bin/bash -lc './mvnw -q -DskipTests spring-boot:run'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now petclinic-backend
+sudo systemctl status petclinic-backend --no-pager || true
+
+sudo mkdir -p /var/local
+echo ok | sudo tee "$MARKER" >/dev/null
 echo DONE

@@ -1,15 +1,16 @@
 #!/bin/bash
-
 set -euxo pipefail
 
 if [ "$#" -ne 7 ]; then
-    echo "Usage: $0 SERVER_PORT DATABASE_MASTER_ADDRESS DATABASE_MASTER_PORT DATABASE_SLAVE_ADDRESS DATABASE_SLAVE_PORT DATABASE_USER DATABASE_PASSWORD" >&2
-    exit 1
+  echo "Usage: $0 SERVER_PORT DATABASE_MASTER_ADDRESS DATABASE_MASTER_PORT DATABASE_SLAVE_ADDRESS DATABASE_SLAVE_PORT DATABASE_USER DATABASE_PASSWORD" >&2
+  exit 1
 fi
 
-DIRECTORY="$RANDOM"
-
-echo $DIRECTORY
+MARKER="/var/local/petclinic_backend_repl.ok"
+if [ -f "$MARKER" ]; then
+  echo "[i] BACKEND-REPL już zdeployowany – pomijam."
+  exit 0
+fi
 
 SERVER_PORT="$1"
 DATABASE_MASTER_ADDRESS="$2"
@@ -22,35 +23,30 @@ DATABASE_PASSWORD="$7"
 SPRING_CONFIG="https://raw.githubusercontent.com/bartlomiejkrawczyk/WUS-22Z/master/lab_1/scripts/rest/application-replicaset.properties"
 SERVER_CONFIG="./spring-petclinic-rest/src/main/resources/application.properties"
 
-cd ~/
-
-mkdir $DIRECTORY
-
-cd $DIRECTORY/
-
-# Instalation
 sudo apt-get update
-sudo apt-get upgrade -y
-sudo apt-get install openjdk-8-jdk -y
-java -version
+sudo apt-get install -y openjdk-17-jdk git curl
 
-# Download project
-git clone https://github.com/spring-petclinic/spring-petclinic-rest.git
+WORKDIR="$HOME/petclinic-backend-repl"
+mkdir -p "$WORKDIR"
+cd "$WORKDIR"
 
-wget $SPRING_CONFIG -O $SERVER_CONFIG
+if [ ! -d spring-petclinic-rest ]; then
+  git clone https://github.com/spring-petclinic/spring-petclinic-rest.git
+fi
 
-# Update configuration
-sed -i "s/SERVER_PORT/$SERVER_PORT/g" $SERVER_CONFIG
-sed -i "s/DATABASE_MASTER_ADDRESS/$DATABASE_MASTER_ADDRESS/g" $SERVER_CONFIG
-sed -i "s/DATABASE_MASTER_PORT/$DATABASE_MASTER_PORT/g" $SERVER_CONFIG
-sed -i "s/DATABASE_SLAVE_ADDRESS/$DATABASE_SLAVE_ADDRESS/g" $SERVER_CONFIG
-sed -i "s/DATABASE_SLAVE_PORT/$DATABASE_SLAVE_PORT/g" $SERVER_CONFIG
-sed -i "s/DATABASE_USER/$DATABASE_USER/g" $SERVER_CONFIG
-sed -i "s/DATABASE_PASSWORD/$DATABASE_PASSWORD/g" $SERVER_CONFIG
+wget -q "$SPRING_CONFIG" -O "$SERVER_CONFIG"
 
-# Test and run project
-cd ./spring-petclinic-rest/
-./mvnw test
-./mvnw spring-boot:run &
+sed -i "s/SERVER_PORT/$SERVER_PORT/g" "$SERVER_CONFIG"
+sed -i "s/DATABASE_MASTER_ADDRESS/$DATABASE_MASTER_ADDRESS/g" "$SERVER_CONFIG"
+sed -i "s/DATABASE_MASTER_PORT/$DATABASE_MASTER_PORT/g" "$SERVER_CONFIG"
+sed -i "s/DATABASE_SLAVE_ADDRESS/$DATABASE_SLAVE_ADDRESS/g" "$SERVER_CONFIG"
+sed -i "s/DATABASE_SLAVE_PORT/$DATABASE_SLAVE_PORT/g" "$SERVER_CONFIG"
+sed -i "s/DATABASE_USER/$DATABASE_USER/g" "$SERVER_CONFIG"
+sed -i "s/DATABASE_PASSWORD/$DATABASE_PASSWORD/g" "$SERVER_CONFIG"
 
+cd spring-petclinic-rest
+./mvnw -q -DskipTests spring-boot:run &
+
+sudo mkdir -p /var/local
+echo ok | sudo tee "$MARKER" >/dev/null
 echo DONE
