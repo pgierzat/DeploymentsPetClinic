@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
 az login
-
-az vm list-sizes --location germanywestcentral --output table
+az vm list-sizes --location francecentral --output table

@@ -1,31 +1,39 @@
 #!/bin/bash
 set -euxo pipefail
 
-if [ "$#" -ne 5 ]; then
-  echo "Usage: $0 NGINX_PORT READ_SERVER_ADDRESS READ_SERVER_PORT WRITE_SERVER_ADDRESS WRITE_SERVER_PORT" >&2
-  exit 1
-fi
+validate_args() {
+  if [ "$#" -ne 5 ]; then
+    echo "Usage: $0 NGINX_PORT READ_SERVER_ADDRESS READ_SERVER_PORT WRITE_SERVER_ADDRESS WRITE_SERVER_PORT" >&2
+    exit 1
+  fi
+}
+install_nginx() {
+  sudo apt-get update
+  sudo apt-get install -y nginx
+}
+render_conf() {
+  local port="$1" r_addr="$2" r_port="$3" w_addr="$4" w_port="$5"
+  sudo tee /etc/nginx/conf.d/lb.conf >/dev/null <<EOF
+map \$request_method \$upstream_location {
+  GET     $r_addr:$r_port;
+  default $w_addr:$w_port;
+}
+server {
+  listen $port;
+  location /petclinic/api/ {
+    proxy_pass http://\$upstream_location;
+    include proxy_params;
+  }
+}
+EOF
+}
+restart_nginx() { sudo systemctl restart nginx.service; }
 
-NGINX_PORT=$1
-READ_SERVER_ADDRESS=$2
-READ_SERVER_PORT=$3
-WRITE_SERVER_ADDRESS=$4
-WRITE_SERVER_PORT=$5
-
-NGINX_CONFIG="https://raw.githubusercontent.com/bartlomiejkrawczyk/WUS-22Z/master/lab_1/scripts/nginx/nginx.conf"
-
-sudo apt-get update
-sudo apt-get install -y nginx wget
-
-wget -q "$NGINX_CONFIG" -O ./nginx.conf
-
-sed -i "s/NGINX_PORT/$NGINX_PORT/g" ./nginx.conf
-sed -i "s/READ_SERVER_ADDRESS/$READ_SERVER_ADDRESS/g" ./nginx.conf
-sed -i "s/READ_SERVER_PORT/$READ_SERVER_PORT/g" ./nginx.conf
-sed -i "s/WRITE_SERVER_ADDRESS/$WRITE_SERVER_ADDRESS/g" ./nginx.conf
-sed -i "s/WRITE_SERVER_PORT/$WRITE_SERVER_PORT/g" ./nginx.conf
-
-sudo cp ./nginx.conf /etc/nginx/conf.d/lb.conf
-sudo systemctl restart nginx.service
-
-echo DONE
+main() {
+  validate_args "$@"
+  install_nginx
+  render_conf "$@"
+  restart_nginx
+  echo DONE
+}
+main "$@"

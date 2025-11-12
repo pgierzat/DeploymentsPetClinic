@@ -1,81 +1,69 @@
 #!/bin/bash
-# scripts/frontend/petclinic_front.sh
-# Usage: SERVER_IP SERVER_PORT FRONT_PORT
-# - FAST_DEV=1 (domyślnie) uruchamia Angular dev server (szybko)
-# - FAST_DEV=0 buduje prod i serwuje przez Nginx (stabilniej)
-
 set -euxo pipefail
 
-if [ "$#" -ne 3 ]; then
-  echo "Usage: $0 SERVER_IP SERVER_PORT FRONT_PORT" >&2
-  exit 1
-fi
-
-SERVER_IP="$1"
-SERVER_PORT="$2"
-FRONT_PORT="$3"
-FAST_DEV="${FAST_DEV:-1}"   # 1 = dev (szybko), 0 = prod+nginx
-
-MARKER="/var/local/petclinic_front.ok"
-
-export HOME=/root
-export NVM_DIR="$HOME/.nvm"
-
-ensure_base() {
+require_args() {
+  if [ "$#" -ne 3 ]; then
+    echo "Usage: $0 SERVER_IP SERVER_PORT FRONT_PORT" >&2
+    exit 1
+  fi
+}
+env_setup() {
+  export HOME=/root
+  export NVM_DIR="$HOME/.nvm"
+}
+install_node_stack() {
   sudo apt-get update -y
   sudo apt-get install -y curl git npm
-  if ! command -v nginx >/dev/null 2>&1; then
-    sudo apt-get install -y nginx
-  fi
-
-  # NVM + Node LTS (pewne środowisko)
   if [ ! -d "$NVM_DIR" ]; then
     curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
   fi
-  # shellcheck disable=SC1091
   . "$NVM_DIR/nvm.sh"
   nvm install --lts
   nvm use --lts
+  npm i -g @angular/cli@latest
 }
-
-fetch_front() {
+sync_frontend_repo() {
   local workdir="$HOME/petclinic-front"
   mkdir -p "$workdir"
   cd "$workdir"
-  if [ ! -d spring-petclinic-angular ]; then
-    git clone https://github.com/spring-petclinic/spring-petclinic-angular.git
-  fi
+  [ -d spring-petclinic-angular ] || git clone https://github.com/spring-petclinic/spring-petclinic-angular.git
   cd spring-petclinic-angular
-
-  # Ustaw backend API URL w envach (spójność, nawet jeśli w DEV proxy nie używamy)
-  sed -i "s#http://localhost:9966/petclinic/api/#http://$SERVER_IP:$SERVER_PORT/petclinic/api/#g" \
-    src/environments/environment.ts src/environments/environment.prod.ts || true
-  sed -i "s/localhost/$SERVER_IP/g" src/environments/environment.ts src/environments/environment.prod.ts || true
-  sed -i "s/9966/$SERVER_PORT/g"    src/environments/environment.ts src/environments/environment.prod.ts || true
-
-  # *** KLUCZ: zainstaluj zależności zanim odpalimy ng serve ***
-  npm set fund false; npm set audit false
+  sed -i "s#REST_API_URL: 'http://localhost:9966/petclinic/api/'#REST_API_URL: '/petclinic/api/'#g" src/environments/environment.ts  || true
+  sed -i "s#REST_API_URL: 'http://localhost:9966/petclinic/api/'#REST_API_URL: '/petclinic/api/'#g" src/environments/environment.prod.ts || true
+  npm set fund false
+  npm set audit false
   npm ci --no-audit --no-fund --loglevel=error || npm install --no-audit --no-fund --legacy-peer-deps --loglevel=error
   npx ng analytics off || true
 }
-
-install_dev_unit() {
+write_proxy() {
+  local srv="$1" sport="$2"
+  cat > proxy.conf.json <<JSON
+{
+  "/petclinic/api/**": {
+    "target": "http://$srv:$sport",
+    "secure": false,
+    "changeOrigin": true,
+    "logLevel": "info"
+  }
+}
+JSON
+}
+install_service() {
+  local front_port="$1"
   local workdir="$HOME/petclinic-front/spring-petclinic-angular"
   sudo tee /etc/systemd/system/petclinic-front.service >/dev/null <<EOF
 [Unit]
-Description=Petclinic Angular (DEV)
+Description=Petclinic Angular DEV
 After=network-online.target
-
 [Service]
 Type=simple
 User=root
 Environment=HOME=/root
 Environment=NVM_DIR=/root/.nvm
 WorkingDirectory=$workdir
-ExecStart=/bin/bash -lc '. \$NVM_DIR/nvm.sh && nvm use --lts >/dev/null && npm i -g @angular/cli@latest && ng serve --host 0.0.0.0 --port $FRONT_PORT --disable-host-check'
+ExecStart=/bin/bash -lc '. \$NVM_DIR/nvm.sh && nvm use --lts >/dev/null && npm i -g @angular/cli@latest && ng serve --host 0.0.0.0 --port $front_port --disable-host-check --proxy-config proxy.conf.json'
 Restart=always
 RestartSec=5
-
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -83,72 +71,18 @@ EOF
   sudo systemctl enable --now petclinic-front
   sudo systemctl status petclinic-front --no-pager || true
 }
-
-install_prod_nginx() {
-  local workdir="$HOME/petclinic-front/spring-petclinic-angular"
-  cd "$workdir"
-
-  # Build prod (po npm ci już wykonanym)
-  npm run -s build -- --configuration=production || npm run -s build -- --prod
-
-  local dist_dir="$workdir/dist/spring-petclinic-angular"
-  sudo tee /etc/nginx/sites-available/petclinic >/dev/null <<NG
-server {
-    listen $FRONT_PORT;
-    server_name _;
-
-    # Statyczny build Angular
-    root $dist_dir;
-    index index.html;
-
-    # Reverse proxy do backendu
-    location /petclinic/api/ {
-        proxy_pass http://$SERVER_IP:$SERVER_PORT/petclinic/api/;
-        proxy_http_version 1.1;
-        proxy_set_header   Host \$host;
-        proxy_set_header   X-Real-IP \$remote_addr;
-        proxy_set_header   X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header   X-Forwarded-Proto \$scheme;
-    }
-
-    # SPA fallback
-    location / {
-        try_files \$uri \$uri/ /index.html;
-    }
+mark_done() {
+  sudo mkdir -p /var/local
+  echo ok | sudo tee /var/local/petclinic_front_dev.ok >/dev/null
+  echo DONE
 }
-NG
-
-  sudo ln -sf /etc/nginx/sites-available/petclinic /etc/nginx/sites-enabled/petclinic
-  # wyłącz default, jeśli nasłuchuje na tym samym porcie
-  sudo sed -i "s/listen 80 default_server;/# listen 80 default_server;/" /etc/nginx/sites-available/default || true
-  sudo sed -i "s/listen \[::]:80 default_server;/# listen \[::]:80 default_server;/" /etc/nginx/sites-available/default || true
-
-  sudo nginx -t
-  sudo systemctl enable --now nginx
-  sudo systemctl restart nginx
+main() {
+  require_args "$@"
+  env_setup
+  install_node_stack
+  sync_frontend_repo
+  write_proxy "$1" "$2"
+  install_service "$3"
+  mark_done
 }
-
-# -------------------- MAIN --------------------
-ensure_base
-
-if [ -f "$MARKER" ]; then
-  # idempotencja: tylko upewnij się, że serwisy chodzą
-  if [ "$FAST_DEV" = "1" ]; then
-    sudo systemctl enable --now petclinic-front || true
-  else
-    sudo systemctl enable --now nginx || true
-  fi
-  exit 0
-fi
-
-fetch_front
-
-if [ "$FAST_DEV" = "1" ]; then
-  install_dev_unit
-else
-  install_prod_nginx
-fi
-
-sudo mkdir -p /var/local
-echo ok | sudo tee "$MARKER" >/dev/null
-echo "DONE"
+main "$@"

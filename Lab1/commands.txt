@@ -1,0 +1,15 @@
+ssh -i ~/.ssh/id_rsa m1roniusz@4.233.91.63
+ssh -J m1roniusz@4.233.91.63 m1roniusz@10.0.2.10
+ssh -J m1roniusz@4.233.91.63 m1roniusz@10.0.3.10
+
+
+az network nsg rule create \
+  -g Lab1WUS --nsg-name frontendNSG -n allow-ssh \
+  --priority 110 --direction Inbound --access Allow --protocol Tcp \
+  --source-address-prefixes "*" --source-port-ranges "*" \
+  --destination-address-prefixes "*" --destination-port-ranges 22
+
+
+az group delete -n Lab1WUS -y
+
+bash scripts/deploy.sh
