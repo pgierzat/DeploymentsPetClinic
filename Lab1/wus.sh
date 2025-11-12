@@ -319,6 +319,7 @@ EOF
 }
 
 function install_nginx() {
+    local public_host="8080"
     local backend_port="$1"
     shift
     local backend_hosts=("$@")
@@ -333,7 +334,7 @@ ${nginx_upstream}
 }
 
 server {
-    listen ${backend_port};
+    listen ${public_port};
 
     location / {
         proxy_pass http://myapp1;
