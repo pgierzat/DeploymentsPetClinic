@@ -19,7 +19,7 @@ az vm open-port --resource-group petclinic-rg --name petclinic-vm --port 3306 --
 
 
 ./wus.sh \
-  -c 1 \
+  -c 2 \
   -d $VM_ADDRESS \
   --user azureuser \
   --key-path ~/.ssh/id_rsa
