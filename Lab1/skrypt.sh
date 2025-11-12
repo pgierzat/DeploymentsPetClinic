@@ -1,27 +1,23 @@
-az login
-az group create --name petclinic-rg --location swedencentral
+#!/bin/bash
 
-az vm create \
-  --resource-group petclinic-rg \
-  --name petclinic-vm \
-  --image Ubuntu2204 \
-  --admin-username azureuser \
-  --generate-ssh-keys \
-  --size Standard_B2s
+# Simple script to run a configuration-specific setup script
 
-VM_ADDRESS=$(az vm show -d -g petclinic-rg -n petclinic-vm --query publicIps -o tsv)
+if [ -z "$1" ]; then
+  echo "Usage: $0 <config_number>"
+  echo "Example: $0 3"
+  exit 1
+fi
 
+CONFIG_NUM="$1"
+SCRIPT_NAME="skrypt_config${CONFIG_NUM}.sh"
 
-az vm open-port --resource-group petclinic-rg --name petclinic-vm --port 22 --priority 1000
-az vm open-port --resource-group petclinic-rg --name petclinic-vm --port 80 --priority 1010
-az vm open-port --resource-group petclinic-rg --name petclinic-vm --port 9966 --priority 1020
-az vm open-port --resource-group petclinic-rg --name petclinic-vm --port 3306 --priority 1030
+if [ ! -f "$SCRIPT_NAME" ]; then
+  echo "Error: File '$SCRIPT_NAME' not found!"
+  exit 2
+fi
 
+echo "=== Running configuration $CONFIG_NUM using $SCRIPT_NAME ==="
+chmod +x "$SCRIPT_NAME"
+./"$SCRIPT_NAME"
 
-./wus.sh \
-  -c 1 \
-  -d $VM_ADDRESS \
-  --user azureuser \
-  --key-path ~/.ssh/id_rsa
-
-echo "KONIEC $VM_ADDRESS"
+echo "=== Configuration $CONFIG_NUM complete ==="
