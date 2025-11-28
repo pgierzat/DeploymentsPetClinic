@@ -1,0 +1,251 @@
+---
+- name: Setup Database Server
+  hosts: database
+  become: yes
+  vars:
+    db_name: petclinic
+    db_user: petclinic
+    db_pass: petclinic
+  tasks:
+    - name: Install MySQL Server
+      apt:
+        name:
+          - mysql-server
+          - python3-pymysql
+          - python3-pip
+          - python3-setuptools
+          - build-essential
+          - python3-dev
+        state: present
+        update_cache: yes
+    - name: Install PyMySQL via pip (for compatibility)
+      pip:
+        name: PyMySQL
+        state: present
+        executable: pip3
+    - name: Configure MySQL to listen on all interfaces
+      lineinfile:
+        path: /etc/mysql/mysql.conf.d/mysqld.cnf
+        regexp: '^bind-address'
+        line: 'bind-address = 0.0.0.0'
+      notify: Restart MySQL
+
+    - name: Create database
+      community.mysql.mysql_db:
+        name: "{{ db_name }}"
+        state: present
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+
+    - name: Create database user
+      community.mysql.mysql_user:
+        name: "{{ db_user }}"
+        password: "{{ db_pass }}"
+        priv: '{{ db_name }}.*:ALL'
+        host: '%' # Allow connection from Backend VM
+        state: present
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+
+  handlers:
+    - name: Restart MySQL
+      service:
+        name: mysql
+        state: restarted
+
+- name: Setup Backend (Spring Boot)
+  hosts: backend
+  become: yes
+  vars:
+    db_host: 10.0.1.6 # Your DB Private IP
+    db_name: petclinic
+    db_user: petclinic
+    db_pass: petclinic
+  tasks:
+    # --- 1. CRITICAL: Create Swap Memory (Required for B1s VMs) ---
+    # Without this, the Java compiler will crash the server due to low RAM (1GB)
+    - name: Check if swap file exists
+      stat:
+        path: /swapfile
+      register: swap_file
+
+    - name: Create 2GB swap file
+      shell: fallocate -l 2G /swapfile
+      when: not swap_file.stat.exists
+
+    - name: Set swap permissions
+      file:
+        path: /swapfile
+        mode: '0600'
+      when: not swap_file.stat.exists
+
+    - name: Format swap file
+      shell: mkswap /swapfile
+      when: not swap_file.stat.exists
+
+    - name: Enable swap
+      shell: swapon /swapfile
+      when: not swap_file.stat.exists
+
+    # --- 2. Install Dependencies ---
+    - name: Install Java 17 (OpenJDK) and Git
+      apt:
+        name:
+          - openjdk-17-jdk
+          - git
+          # We do NOT need 'maven' here anymore, we will use the wrapper
+        state: present
+        update_cache: yes
+
+    - name: Clone Backend Repository
+      git:
+        repo: 'https://github.com/spring-petclinic/spring-petclinic-rest.git'
+        dest: /opt/petclinic-rest
+        version: master
+        force: yes
+
+    # --- 3. FIX: Use Maven Wrapper (./mvnw) instead of 'mvn' ---
+    - name: Add execute permissions to Maven Wrapper
+      file:
+        path: /opt/petclinic-rest/mvnw
+        mode: '0755'
+
+    - name: Build Application using Wrapper
+      # ./mvnw downloads a compatible Maven version (e.g. 3.9.x) automatically
+      shell: ./mvnw clean install -DskipTests
+      args:
+        chdir: /opt/petclinic-rest
+      environment:
+        # Explicitly set JAVA_HOME so the wrapper finds Java 17
+        JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+        # Memory limits to prevent crashing the B1s instance
+        MAVEN_OPTS: "-Xmx512m -Xms256m"
+      # Increase timeout for the first run (wrapper download + dependency download)
+      timeout: 1200
+
+    - name: Create Systemd Service for Spring Boot
+      copy:
+        dest: /etc/systemd/system/petclinic.service
+        content: |
+          [Unit]
+          Description=Petclinic Backend
+          After=network.target
+
+          [Service]
+          User=root
+          WorkingDirectory=/opt/petclinic-rest
+          # Ensure we point to the jar built in the target folder
+          ExecStart=/usr/bin/java -jar target/spring-petclinic-rest-3.0.2.jar --spring.datasource.url=jdbc:mysql://{{ db_host }}:3306/{{ db_name }} --spring.datasource.username={{ db_user }} --spring.datasource.password={{ db_pass }}
+          SuccessExitStatus=143
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart Backend
+
+  handlers:
+    - name: Restart Backend
+      systemd:
+        name: petclinic
+        state: restarted
+        enabled: yes
+        daemon_reload: yes
+
+- name: Setup Frontend (Angular + Nginx)
+  hosts: frontend
+  become: yes
+  vars:
+    # Use the Private IP of the backend
+    backend_host: 10.0.1.4
+  tasks:
+    # --- 1. PREVENT CRASHES: Add Swap Memory ---
+    - name: Check if swap file exists
+      stat:
+        path: /swapfile
+      register: swap_file
+
+    - name: Create 2GB swap file
+      shell: fallocate -l 2G /swapfile
+      when: not swap_file.stat.exists
+
+    - name: Set swap permissions
+      file:
+        path: /swapfile
+        mode: '0600'
+      when: not swap_file.stat.exists
+
+    - name: Format swap file
+      shell: mkswap /swapfile
+      when: not swap_file.stat.exists
+
+    - name: Enable swap
+      shell: swapon /swapfile
+      when: not swap_file.stat.exists
+
+    # --- 2. INSTALL SOFTWARE ---
+    - name: Install Nginx and Git
+      apt:
+        name:
+          - nginx
+          - git
+        state: present
+        update_cache: yes
+
+    - name: Install Node.js 16 (Compatible with Ubuntu 18.04)
+      shell: |
+        curl -fsSL https://deb.nodesource.com/setup_16.x | sudo -E bash -
+        apt-get install -y nodejs
+
+    - name: Clone Frontend Repository
+      git:
+        repo: 'https://github.com/spring-petclinic/spring-petclinic-angular.git'
+        dest: /opt/petclinic-angular
+        force: yes
+
+    - name: Install NPM dependencies
+      shell: npm install
+      args:
+        chdir: /opt/petclinic-angular
+
+    # --- 3. BUILD ---
+    - name: Build Angular App
+      shell: npm run build
+      args:
+        chdir: /opt/petclinic-angular
+      environment:
+        # Prevent Out Of Memory Error
+        NODE_OPTIONS: "--max-old-space-size=2048"
+
+    # --- 4. DEPLOY (Fixed Path) ---
+    - name: Copy Build Artifacts to Nginx Web Root
+      # FIXED: The files are directly in 'dist', not a subfolder
+      shell: cp -r /opt/petclinic-angular/dist/* /var/www/html/
+
+    # --- 5. NGINX CONFIG (Fixed Syntax) ---
+    - name: Configure Nginx Reverse Proxy
+      copy:
+        dest: /etc/nginx/sites-available/default
+        content: |
+          server {
+              listen 80;
+              server_name _;
+              root /var/www/html;
+              index index.html;
+
+              location / {
+                  try_files $uri $uri/ /index.html;
+              }
+
+              # Proxy API requests to the backend VM on port 8080
+              location /petclinic/api/ {
+                  # FIXED: Added missing closing brace }}
+                  proxy_pass http://{{ backend_host }}:8080/petclinic/api/;
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Real-IP $remote_addr;
+              }
+          }
+      notify: Restart Nginx
+
+  handlers:
+    - name: Restart Nginx
+      service:
+        name: nginx
+        state: restarted
