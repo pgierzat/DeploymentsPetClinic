@@ -45,7 +45,6 @@
         state: present
         login_unix_socket: /var/run/mysqld/mysqld.sock
 
-    # 4. Create User (Handles permissions correctly, replacing your 'sed' GRANT fix)
     - name: Create database user
       community.mysql.mysql_user:
         name: "{{ db_user }}"
@@ -133,13 +132,6 @@
         state: present
         update_cache: yes
 
-    - name: Test database connectivity
-      shell: mysql -h {{ db_host }} -u {{ db_user }} -p{{ db_pass }} -e "SELECT 1"
-      register: db_test
-      retries: 5
-      delay: 5
-      until: db_test.rc == 0
-
     - name: Clone Backend Repository
       git:
         repo: "https://github.com/spring-petclinic/spring-petclinic-rest.git"
@@ -197,7 +189,6 @@
             --spring.jpa.hibernate.ddl-auto=none
           SuccessExitStatus=143
           Restart=always
-          RestartSec=10
 
           [Install]
           WantedBy=multi-user.target
