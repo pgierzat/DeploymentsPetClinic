@@ -2,7 +2,7 @@
 set -e
 
 az login
-az group create --name petclinic-rg --location swedencentral
+az group create --name petclinic-rg --location westeurope
 
 # --- Create 3 VMs ---
 for VM in petclinic-master petclinic-slave petclinic-lb; do

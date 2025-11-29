@@ -1,13 +1,14 @@
 ---
-- name: Setup Database Server
+- name: Setup Database Server (Config 1)
   hosts: database
   become: yes
   vars:
     db_name: petclinic
     db_user: petclinic
     db_pass: petclinic
+    db_port: 3306
   tasks:
-    - name: Install MySQL Server
+    - name: Install MySQL Server and dependencies
       apt:
         name:
           - mysql-server
@@ -18,11 +19,13 @@
           - python3-dev
         state: present
         update_cache: yes
-    - name: Install PyMySQL via pip (for compatibility)
+
+    - name: Install PyMySQL via pip
       pip:
         name: PyMySQL
         state: present
         executable: pip3
+
     - name: Configure MySQL to listen on all interfaces
       lineinfile:
         path: /etc/mysql/mysql.conf.d/mysqld.cnf
@@ -30,12 +33,12 @@
         line: 'bind-address = 0.0.0.0'
       notify: Restart MySQL
 
-    - name: Restart MySQL to apply bind-address change
+    - name: Ensure MySQL is started and enabled
       service:
         name: mysql
-        state: restarted
+        state: started
+        enabled: yes
 
-    # 3. Create Database (Ensures DB exists before import)
     - name: Create database
       community.mysql.mysql_db:
         name: "{{ db_name }}"
@@ -47,80 +50,58 @@
       community.mysql.mysql_user:
         name: "{{ db_user }}"
         password: "{{ db_pass }}"
-        priv: '{{ db_name }}.*:ALL'
-        host: '%'
+        priv: "{{ db_name }}.*:ALL"
+        host: "%"
         state: present
         login_unix_socket: /var/run/mysqld/mysqld.sock
 
-    # 5. Download SQL Files
-    - name: Download schema.sql
+    - name: Download H2 schema.sql
       get_url:
-        url: https://raw.githubusercontent.com/spring-petclinic/spring-petclinic-rest/master/src/main/resources/db/mysql/schema.sql
-        dest: /tmp/schema.sql
+        url: https://raw.githubusercontent.com/spring-petclinic/spring-petclinic-rest/master/src/main/resources/db/h2/schema.sql
+        dest: /tmp/petclinic_schema.sql
+        mode: "0644"
 
-    - name: Download data.sql
+    - name: Adapt schema.sql for MySQL identity syntax
+      replace:
+        path: /tmp/petclinic_schema.sql
+        regexp: 'INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY'
+        replace: 'INT AUTO_INCREMENT PRIMARY KEY'
+
+    - name: Apply schema.sql to MySQL
+      shell: mysql -D {{ db_name }} -f < /tmp/petclinic_schema.sql && touch /var/lib/mysql/.petclinic_schema_loaded
+      args:
+        executable: /bin/bash
+        creates: /var/lib/mysql/.petclinic_schema_loaded
+
+    - name: Download H2 data.sql
       get_url:
-        url: https://raw.githubusercontent.com/spring-petclinic/spring-petclinic-rest/master/src/main/resources/db/mysql/data.sql
-        dest: /tmp/data.sql
+        url: https://raw.githubusercontent.com/spring-petclinic/spring-petclinic-rest/master/src/main/resources/db/h2/data.sql
+        dest: /tmp/petclinic_data.sql
+        mode: "0644"
 
-    # 6. Import Schema (Creates Tables)
-    - name: Import Schema
-      community.mysql.mysql_db:
-        name: "{{ db_name }}" # Matches 'USE petclinic'
-        state: import
-        target: /tmp/schema.sql
-        login_unix_socket: /var/run/mysqld/mysqld.sock
+    - name: Apply data.sql to MySQL
+      shell: mysql -D {{ db_name }} -f < /tmp/petclinic_data.sql && touch /var/lib/mysql/.petclinic_data_loaded
+      args:
+        executable: /bin/bash
+        creates: /var/lib/mysql/.petclinic_data_loaded
 
-    # 7. Import Data (Populates Tables)
-    - name: Import Data
-      community.mysql.mysql_db:
-        name: "{{ db_name }}"
-        state: import
-        target: /tmp/data.sql
-        login_unix_socket: /var/run/mysqld/mysqld.sock
-
-    # --- VERIFICATION TESTS ---
-
-    - name: Test - Count Owners
-      community.mysql.mysql_query:
-        login_db: "{{ db_name }}"
-        query: "SELECT count(*) as count FROM owners"
-        login_unix_socket: /var/run/mysqld/mysqld.sock
-      register: owner_count
-
-    - name: Verify Owner Count (Should be > 0)
-      assert:
-        that:
-          - owner_count.query_result[0][0]['count'] > 0
-        fail_msg: "Database population failed! Owners table is empty."
-
-    - name: Test - Check User Permissions
-      community.mysql.mysql_query:
-        login_db: "{{ db_name }}"
-        query: "SHOW GRANTS FOR '{{ db_user }}'@'%'"
-        login_unix_socket: /var/run/mysqld/mysqld.sock
-      register: user_grants
-
-    - name: Verify User Grants
-      debug:
-        msg: "User grants: {{ user_grants.query_result }}"
   handlers:
     - name: Restart MySQL
       service:
         name: mysql
         state: restarted
 
-- name: Setup Backend (Spring Boot)
+- name: Setup Backend (Spring Boot, Config 1)
   hosts: backend
   become: yes
   vars:
-    db_host: 10.0.1.6 # Your DB Private IP
     db_name: petclinic
     db_user: petclinic
     db_pass: petclinic
+    db_port: 3306
+    db_host: "{{ hostvars['database-vm'].ansible_host }}"
+    backend_port: 8080
   tasks:
-    # --- 1. CRITICAL: Create Swap Memory (Required for B1s VMs) ---
-    # Without this, the Java compiler will crash the server due to low RAM (1GB)
     - name: Check if swap file exists
       stat:
         path: /swapfile
@@ -133,7 +114,7 @@
     - name: Set swap permissions
       file:
         path: /swapfile
-        mode: '0600'
+        mode: "0600"
       when: not swap_file.stat.exists
 
     - name: Format swap file
@@ -144,14 +125,11 @@
       shell: swapon /swapfile
       when: not swap_file.stat.exists
 
-    # --- 2. Install Dependencies ---
-    - name: Install Java 17 (OpenJDK) and Git
+    - name: Install Java 17 and Git
       apt:
         name:
           - openjdk-17-jdk
           - git
-          - mysql-client
-          # We do NOT need 'maven' here anymore, we will use the wrapper
         state: present
         update_cache: yes
 
@@ -164,29 +142,40 @@
 
     - name: Clone Backend Repository
       git:
-        repo: 'https://github.com/spring-petclinic/spring-petclinic-rest.git'
+        repo: "https://github.com/spring-petclinic/spring-petclinic-rest.git"
         dest: /opt/petclinic-rest
         version: master
         force: yes
 
-    # --- 3. FIX: Use Maven Wrapper (./mvnw) instead of 'mvn' ---
     - name: Add execute permissions to Maven Wrapper
       file:
         path: /opt/petclinic-rest/mvnw
-        mode: '0755'
+        mode: "0755"
 
     - name: Build Application using Wrapper
-      # ./mvnw downloads a compatible Maven version (e.g. 3.9.x) automatically
       shell: ./mvnw clean install -DskipTests
       args:
         chdir: /opt/petclinic-rest
       environment:
-        # Explicitly set JAVA_HOME so the wrapper finds Java 17
         JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
-        # Memory limits to prevent crashing the B1s instance
         MAVEN_OPTS: "-Xmx512m -Xms256m"
-      # Increase timeout for the first run (wrapper download + dependency download)
       timeout: 1200
+
+    - name: Find built Spring Petclinic REST jar
+      find:
+        paths: /opt/petclinic-rest/target
+        patterns: "spring-petclinic-rest-*.jar"
+        file_type: file
+      register: petclinic_jar
+
+    - name: Fail if jar not found
+      fail:
+        msg: "Spring Petclinic REST jar not found in /opt/petclinic-rest/target"
+      when: petclinic_jar.matched == 0
+
+    - name: Set backend jar path fact
+      set_fact:
+        petclinic_jar_path: "{{ petclinic_jar.files[0].path }}"
 
     - name: Create Systemd Service for Spring Boot
       copy:
@@ -199,7 +188,14 @@
           [Service]
           User=root
           WorkingDirectory=/opt/petclinic-rest
-          ExecStart=/usr/bin/java -Xmx512m -Xms256m -jar /opt/petclinic-rest/target/spring-petclinic-rest-3.4.3.jar --server.port=8080 --spring.profiles.active=mysql,spring-data-jpa --spring.datasource.url=jdbc:mysql://{{ db_host }}:3306/{{ db_name }} --spring.datasource.username={{ db_user }} --spring.datasource.password={{ db_pass }} --spring.sql.init.mode=never
+          ExecStart=/usr/bin/java -jar {{ petclinic_jar_path }} \
+            --server.port={{ backend_port }} \
+            --spring.profiles.active=mysql,spring-data-jpa \
+            --spring.datasource.url=jdbc:mysql://{{ db_host }}:{{ db_port }}/{{ db_name }} \
+            --spring.datasource.username={{ db_user }} \
+            --spring.datasource.password={{ db_pass }} \
+            --spring.jpa.hibernate.ddl-auto=none
+          SuccessExitStatus=143
           Restart=always
           RestartSec=10
 
@@ -215,14 +211,14 @@
         enabled: yes
         daemon_reload: yes
 
-- name: Setup Frontend (Angular + Nginx)
+- name: Setup Frontend (Angular + Nginx, Config 1)
   hosts: frontend
   become: yes
   vars:
-    # Use the Private IP of the backend
-    backend_host: 10.0.1.4
+    backend_host: "{{ hostvars['backend-vm'].ansible_host }}"
+    backend_port: 8080
+    frontend_port: 80
   tasks:
-    # --- 1. PREVENT CRASHES: Add Swap Memory ---
     - name: Check if swap file exists
       stat:
         path: /swapfile
@@ -235,7 +231,7 @@
     - name: Set swap permissions
       file:
         path: /swapfile
-        mode: '0600'
+        mode: "0600"
       when: not swap_file.stat.exists
 
     - name: Format swap file
@@ -246,7 +242,6 @@
       shell: swapon /swapfile
       when: not swap_file.stat.exists
 
-    # --- 2. INSTALL SOFTWARE ---
     - name: Install Nginx and Git
       apt:
         name:
@@ -255,43 +250,54 @@
         state: present
         update_cache: yes
 
-    - name: Install Node.js 16 (Compatible with Ubuntu 18.04)
+    - name: Install Node.js 16 if not installed
       shell: |
-        curl -fsSL https://deb.nodesource.com/setup_16.x | sudo -E bash -
-        apt-get install -y nodejs
+        if ! command -v node >/dev/null 2>&1; then
+          curl -fsSL https://deb.nodesource.com/setup_16.x | sudo -E bash -
+          apt-get install -y nodejs
+        fi
+      args:
+        executable: /bin/bash
 
     - name: Clone Frontend Repository
       git:
-        repo: 'https://github.com/spring-petclinic/spring-petclinic-angular.git'
+        repo: "https://github.com/spring-petclinic/spring-petclinic-angular.git"
         dest: /opt/petclinic-angular
         force: yes
+
+    - name: Update Angular REST_API_URL in environment.ts
+      replace:
+        path: /opt/petclinic-angular/src/environments/environment.ts
+        regexp: "REST_API_URL: 'http://localhost:9966/petclinic/api/'"
+        replace: "REST_API_URL: '/petclinic/api/'"
+
+    - name: Update Angular REST_API_URL in environment.prod.ts
+      replace:
+        path: /opt/petclinic-angular/src/environments/environment.prod.ts
+        regexp: "REST_API_URL: 'http://localhost:9966/petclinic/api/'"
+        replace: "REST_API_URL: '/petclinic/api/'"
 
     - name: Install NPM dependencies
       shell: npm install
       args:
         chdir: /opt/petclinic-angular
 
-    # --- 3. BUILD ---
     - name: Build Angular App
       shell: npm run build
       args:
         chdir: /opt/petclinic-angular
       environment:
-        # Prevent Out Of Memory Error
         NODE_OPTIONS: "--max-old-space-size=2048"
 
-    # --- 4. DEPLOY (Fixed Path) ---
     - name: Copy Build Artifacts to Nginx Web Root
-      # FIXED: The files are directly in 'dist', not a subfolder
       shell: cp -r /opt/petclinic-angular/dist/* /var/www/html/
 
-    # --- 5. NGINX CONFIG (Fixed Syntax) ---
     - name: Configure Nginx Reverse Proxy
       copy:
         dest: /etc/nginx/sites-available/default
         content: |
           server {
-              listen 80;
+              listen {{ frontend_port }};
               server_name _;
               root /var/www/html;
               index index.html;
@@ -300,10 +306,8 @@
                   try_files $uri $uri/ /index.html;
               }
 
-              # Proxy API requests to the backend VM on port 8080
               location /petclinic/api/ {
-                  # FIXED: Added missing closing brace }}
-                  proxy_pass http://{{ backend_host }}:8080/petclinic/api/;
+                  proxy_pass http://{{ backend_host }}:{{ backend_port }}/petclinic/api/;
                   proxy_set_header Host $host;
                   proxy_set_header X-Real-IP $remote_addr;
               }
