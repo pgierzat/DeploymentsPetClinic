@@ -13,7 +13,7 @@ provider "azurerm" {
 
 resource "azurerm_resource_group" "rg" {
     name    = "petclinic-RG"
-    location = "swedencentral"
+    location = "francecentral"
 }
 
 resource "azurerm_virtual_network" "vnet" {
