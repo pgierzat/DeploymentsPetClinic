@@ -169,19 +169,19 @@
       set_fact:
         petclinic_jar_path: "{{ petclinic_jar.files[0].path }}"
 
-    - name: Create Systemd Service for Spring Boot
+    - name: Create Systemd Service for Spring Boot (Instance 1 - Port 8080)
       copy:
-        dest: /etc/systemd/system/petclinic.service
+        dest: /etc/systemd/system/petclinic-8080.service
         content: |
           [Unit]
-          Description=Petclinic Backend
+          Description=Petclinic Backend 8080
           After=network.target
 
           [Service]
           User=root
           WorkingDirectory=/opt/petclinic-rest
           ExecStart=/usr/bin/java -jar {{ petclinic_jar_path }} \
-            --server.port={{ backend_port }} \
+            --server.port=8080 \
             --spring.profiles.active=mysql,spring-data-jpa \
             --spring.datasource.url=jdbc:mysql://{{ db_host }}:{{ db_port }}/{{ db_name }} \
             --spring.datasource.username={{ db_user }} \
@@ -192,15 +192,52 @@
 
           [Install]
           WantedBy=multi-user.target
-      notify: Restart Backend
+      notify: Restart Backend 8080
+
+    - name: Create Systemd Service for Spring Boot (Instance 2 - Port 8081)
+      # Only run this on the FIRST backend VM
+      when: inventory_hostname == groups['backend'][0]
+      copy:
+        dest: /etc/systemd/system/petclinic-8081.service
+        content: |
+          [Unit]
+          Description=Petclinic Backend 8081
+          After=network.target
+
+          [Service]
+          User=root
+          WorkingDirectory=/opt/petclinic-rest
+          ExecStart=/usr/bin/java -jar {{ petclinic_jar_path }} \
+            --server.port=8081 \
+            --spring.profiles.active=mysql,spring-data-jpa \
+            --spring.datasource.url=jdbc:mysql://{{ db_host }}:{{ db_port }}/{{ db_name }} \
+            --spring.datasource.username={{ db_user }} \
+            --spring.datasource.password={{ db_pass }} \
+            --spring.jpa.hibernate.ddl-auto=none
+          SuccessExitStatus=143
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart Backend 8081
 
   handlers:
-    - name: Restart Backend
+    - name: Restart Backend 8080
       systemd:
-        name: petclinic
+        name: petclinic-8080
         state: restarted
         enabled: yes
         daemon_reload: yes
+
+    - name: Restart Backend 8081
+      # Handler only needs to run if the task above ran
+      listen: "Restart Backend 8081"
+      systemd:
+        name: petclinic-8081
+        state: restarted
+        enabled: yes
+        daemon_reload: yes
+
 
 - name: Setup Frontend & Load Balancer (Config 2)
   hosts: frontend
@@ -288,9 +325,15 @@
           # Define the backend cluster
           upstream backend_cluster {
               least_conn;
+
+              # Add the standard instance (Port 8080) for EVERY backend VM
               {% for host in groups['backend'] %}
               server {{ hostvars[host]['ansible_host'] }}:8080;
               {% endfor %}
+
+              # Manually add the EXTRA instance (Port 8081) for the first VM only
+              # This assumes 'backend-vm-0' is the first host in your inventory group
+              server {{ hostvars[groups['backend'][0]]['ansible_host'] }}:8081;
           }
 
           server {
