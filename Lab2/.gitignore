@@ -1,2 +1,7 @@
 .terraform/
 .terraform*
+config2/.terraform/
+config2/.terraform*
+
+config1/.terraform/
+config1/.terraform*

@@ -149,7 +149,7 @@
       args:
         chdir: /opt/petclinic-rest
       environment:
-        JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+        JAVA_HOME: /usr/lib/jvm/java-17-openjdk-arm64
         MAVEN_OPTS: "-Xmx512m -Xms256m"
       timeout: 1200
 

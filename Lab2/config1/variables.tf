@@ -1,7 +1,7 @@
 variable "location" {
   description = "The Azure region to create resources in (e.g., eastus, westeurope)."
   type        = string
-  default     = "Sweden Central"
+  default     = "westeurope"
 }
 
 variable "resource_group_name" {
